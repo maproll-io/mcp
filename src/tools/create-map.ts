@@ -77,6 +77,13 @@ export const CreateMapInput = z
       .describe(
         'Label for an extra legend swatch, in the map\'s land colour, covering the regions with no value — so a reader can tell the lowest band from absent data. Pass the label itself, and make it say what blank means on THIS map: "No data" when the regions are simply missing from the dataset, "None recorded" when blank is a real zero (a banana-production map). Omit it for no swatch.',
       ),
+    legendItems: z
+      .string()
+      .max(1200)
+      .optional()
+      .describe(
+        'Your own legend, for maps whose colours you chose with `color` instead of letting the scale pick them: `;`-separated `color:label` pairs, drawn in that order, e.g. "#1d4ed8:Democrat by 15 or more;#93c5fd:Democrat by under 5;#b91c1c:Republican by 15 or more". Up to 20 entries, 40 characters per label. Replaces the computed legend; works in every theme.',
+      ),
     theme: z
       .enum(["dark", "dark-blue", "dark-mono", "light", "light-blue", "light-mono"])
       .optional()
@@ -144,6 +151,7 @@ export const DIRECT_PARAMS = [
   "legendTitle",
   "legend",
   "legendNoData",
+  "legendItems",
   "theme",
   "colorScale",
   "classification",

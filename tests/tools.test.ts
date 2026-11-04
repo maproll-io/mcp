@@ -154,6 +154,7 @@ describe("add_layers", () => {
       legendTitle: "L",
       legend: false,
       legendNoData: "No data",
+      legendItems: "#1d4ed8:Democrat;#b91c1c:Republican",
       theme: "light",
       colorScale: "diverging",
       classification: "jenks",

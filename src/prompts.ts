@@ -44,6 +44,8 @@ export function registerPrompts(server: McpServer): void {
               "- Set legendTitle to the unit as well.",
               "- If regions come out unfilled, set legendNoData to what blank means here —",
               "  \"No data\" when they are missing from the dataset, \"None recorded\" when blank is a real zero.",
+              "- If you set color per region, set legendItems to name those colours (\"#1d4ed8:Democrat;#b91c1c:Republican\"):",
+              "  the computed legend describes a ramp the reader cannot see.",
               "- attribution stays on.",
               "",
               "Then, in prose under the map, write two or three sentences in this voice:",
