@@ -25,6 +25,17 @@ describe("create_map → URL grammar", () => {
     expect(p.data).toBe("US:200:#ff0000,DE:95");
   });
 
+  it("writes disputed and borders as comma lists", () => {
+    const p = paramsFromArgs({
+      scope: "world",
+      disputed: ["KASHMIR-PK", "KASHMIR-IN"],
+      borders: ["IN-PK", "AF-PK"],
+    });
+    expect(p.disputed).toBe("KASHMIR-PK,KASHMIR-IN");
+    expect(p.borders).toBe("IN-PK,AF-PK");
+    expect(paramsFromArgs({ scope: "world", disputed: "all" }).disputed).toBe("all");
+  });
+
   it("writes flat paint as ID:#hex", () => {
     const p = paramsFromArgs({
       scope: "world",
@@ -163,6 +174,9 @@ describe("add_layers", () => {
       width: 800,
       height: 400,
       bbox: "-10,35,30,60",
+      detail: "medium",
+      borderColor: "#22d3ee",
+      borderWidth: 4,
       graticule: true,
       northArrow: true,
       scaleBar: true,

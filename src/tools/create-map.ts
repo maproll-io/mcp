@@ -113,6 +113,54 @@ export const CreateMapInput = z
       .string()
       .optional()
       .describe('Crop to "minLon,minLat,maxLon,maxLat"; the projection refits to the rectangle.'),
+    detail: z
+      .enum(["low", "medium", "high"])
+      .optional()
+      .describe(
+        'Geometry detail. Defaults to "low" on world and group scopes, "medium" elsewhere. Set "medium" when `bbox` zooms into the world, or coastlines look coarse. "high" is slow and makes a multi-MB SVG; use it only for a PNG.',
+      ),
+    disputed: z
+      .union([
+        z.literal("all"),
+        z
+          .array(
+            z.enum([
+              "CRIMEA",
+              "WESTERN-SAHARA",
+              "GOLAN",
+              "NORTHERN-CYPRUS",
+              "SOUTH-OSSETIA",
+              "ABKHAZIA",
+              "TRANSNISTRIA",
+              "KURILS-SOUTH",
+              "KASHMIR-PK",
+              "KASHMIR-IN",
+              "AKSAI-CHIN",
+              "SHAKSGAM",
+            ]),
+          )
+          .min(1),
+      ])
+      .optional()
+      .describe(
+        'World and group scopes only (a country scope is rejected). Hatches disputed or occupied areas on top of the map, with transparent stripes so the controlling country\'s colour shows through. "all", or a list of ids. KASHMIR-PK and KASHMIR-IN are the two sides of the Line of Control; give both to stay neutral.',
+      ),
+    borders: z
+      .array(z.string())
+      .min(1)
+      .max(50)
+      .optional()
+      .describe(
+        'Shared borders to draw as heavy lines: region-id pairs joined by "-", e.g. ["IN-PK", "AF-PK"] (subnational: "US-CA-US-NV"). Both regions must be in the scope and actually touch. Do not list a pair twice or reversed.',
+      ),
+    borderColor: z
+      .string()
+      .optional()
+      .describe('Hex colour of the `borders` lines ("#22d3ee"). Defaults to the theme\'s text colour.'),
+    borderWidth: z
+      .number()
+      .optional()
+      .describe("Width of the `borders` lines in px. Defaults to 2.5, clamped to 0.5-12."),
     graticule: z.boolean().optional().describe("Draw a 10-degree lat/lon grid."),
     northArrow: z.boolean().optional().describe("Compass arrow, top right."),
     scaleBar: z.boolean().optional().describe("Kilometre scale bar, bottom left."),
@@ -160,6 +208,9 @@ export const DIRECT_PARAMS = [
   "width",
   "height",
   "bbox",
+  "detail",
+  "borderColor",
+  "borderWidth",
   "graticule",
   "northArrow",
   "scaleBar",
@@ -178,6 +229,10 @@ export function paramsFromArgs(args: CreateMapArgs): MapParams {
   }
   if (args.highlight?.length) params.regions = args.highlight.join(",");
   if (args.breaks?.length) params.breaks = args.breaks.join(",");
+  if (args.disputed) {
+    params.disputed = Array.isArray(args.disputed) ? args.disputed.join(",") : args.disputed;
+  }
+  if (args.borders?.length) params.borders = args.borders.join(",");
   if (args.labels) {
     params.labels = Array.isArray(args.labels) ? args.labels.join(",") : args.labels;
   }
