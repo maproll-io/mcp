@@ -25,6 +25,7 @@ import {
 import { createServer } from "../src/server.js";
 import { extractBearer } from "./jwt";
 import { verifyKey, type VerifyResult } from "./keys";
+import { revokedKeyIds } from "./revocations";
 
 export interface McpEnv {
   MAPROLL_KEY_SECRET: string;
@@ -73,7 +74,9 @@ export async function handleMcp(
   const token = extractBearer(request);
   if (token !== null) {
     const result = await verifyKey(token, env.MAPROLL_KEY_SECRET);
-    if (!result.ok) return unauthorized(result);
+    if (!result.ok) return unauthorized(result.reason);
+    // The signature cannot say a key was revoked; the api_keys row can.
+    if ((await revokedKeyIds(env)).has(result.payload.k)) return unauthorized("revoked");
     keyId = result.payload.k;
     authInfo = {
       token,
@@ -124,11 +127,15 @@ async function countToolCalls(request: Request): Promise<number> {
   ).length;
 }
 
-function unauthorized(result: Exclude<VerifyResult, { ok: true }>): Response {
+type Rejection = Exclude<VerifyResult, { ok: true }>["reason"] | "revoked";
+
+function unauthorized(reason: Rejection): Response {
   const why =
-    result.reason === "expired"
+    reason === "expired"
       ? "This maproll API key has expired. Mint a new one at https://app.maproll.io (account menu → API keys)."
-      : "This is not a valid maproll API key. Use a key minted at https://app.maproll.io (account menu → API keys), or send no Authorization header to use maproll anonymously.";
+      : reason === "revoked"
+        ? "This maproll API key was revoked. Mint a new one at https://app.maproll.io (account menu → API keys), or send no Authorization header to use maproll anonymously."
+        : "This is not a valid maproll API key. Use a key minted at https://app.maproll.io (account menu → API keys), or send no Authorization header to use maproll anonymously.";
   return new Response(JSON.stringify({ error: "invalid_token", message: why }), {
     status: 401,
     headers: {

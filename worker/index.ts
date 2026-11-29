@@ -5,6 +5,7 @@
  *   /mcp     the MCP server itself over streamable HTTP (worker/mcp.ts)
  *   /places  fronts the Supabase `search_locations` RPC
  *   /keys    mints, lists and revokes API keys for the editor
+ *   /keys/revoked  public list of revoked, unexpired key ids (render API sync)
  *
  * Two reasons /places exists rather than the MCP server calling Supabase
  * directly:
@@ -19,6 +20,7 @@
 import { KEY_TTL_DAYS, keyRecord, mintKey } from "./keys";
 import { extractBearer, verifySupabaseJwt } from "./jwt";
 import { handleMcp, MCP_CORS, type McpEnv } from "./mcp";
+import { revokedKeyIds } from "./revocations";
 
 export interface Env extends McpEnv {
   SUPABASE_URL: string;
@@ -139,6 +141,22 @@ export default {
       const placesFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
         handlePlaces(new Request(input, init), env)) as typeof fetch;
       return handleMcp(request, env, ctx, placesFetch);
+    }
+
+    if (url.pathname === "/keys/revoked") {
+      // Public, read-only: the render API polls it, having no database of its
+      // own. See worker/revocations.ts for why publishing ids is harmless.
+      if (request.method !== "GET") {
+        return json({ error: "method_not_allowed", message: "GET only." }, 405);
+      }
+      const ids = [...(await revokedKeyIds(env))].sort();
+      return new Response(JSON.stringify({ revoked: ids }), {
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=60",
+          ...PUBLIC_CORS,
+        },
+      });
     }
 
     if (url.pathname === "/keys") return handleKeys(request, env, url);
@@ -361,11 +379,11 @@ async function handleKeys(request: Request, env: Env, url: URL): Promise<Respons
       body: JSON.stringify({ revoked_at: new Date().toISOString() }),
     });
     if (!res.ok) return json({ error: "upstream_error", message: "Could not revoke." }, 502);
-    // Worth being straight with the caller: the render API verifies signatures
-    // and consults no list, so a revoked key keeps working until it expires.
+    // Both the hosted MCP server and the render API read /keys/revoked, each
+    // caching it for a minute; published embeds also sit in caches for an hour.
     return json({
       revoked: true,
-      note: "Revoked here. The render API verifies signatures without a lookup, so this key stops rendering when it expires.",
+      note: "Revoked. It stops working within a few minutes; embeds already published under it get the wordmark back within an hour.",
     });
   }
 

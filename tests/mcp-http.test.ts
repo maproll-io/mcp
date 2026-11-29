@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { mintKey } from "../worker/keys.js";
 import { handleMcp, type McpEnv } from "../worker/mcp.js";
+import { resetRevocationCache } from "../worker/revocations.js";
 
 /**
  * POST /mcp through the Worker's handler, offline: the limiter is a counter,
@@ -61,12 +62,20 @@ const createMap = (id = 1) => ({
   params: { name: "create_map", arguments: { scope: "world", highlight: ["FR"] } },
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetRevocationCache();
+});
 
-function stubRender() {
+/** The render API answers with a PNG; Supabase answers the revocation list. */
+function stubRender(revoked: string[] = []) {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } })),
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes("/rest/v1/api_keys")
+        ? Response.json(revoked.map((id) => ({ id })))
+        : new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } }),
+    ),
   );
 }
 
@@ -114,6 +123,15 @@ describe("POST /mcp", () => {
       expect(res.status).toBe(401);
       expect(res.headers.get("www-authenticate")).toMatch(/^Bearer error="invalid_token"/);
     }
+  });
+
+  it("rejects a revoked key even though its signature is valid", async () => {
+    const id = "00000000-0000-4000-8000-0000000000aa";
+    stubRender([id]);
+    const key = await mintKey({ k: id, e: 4_000_000_000 }, SECRET);
+    const res = await handleMcp(post(createMap(), key), env(), ctx, noPlaces);
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as { message: string }).message).toMatch(/was revoked/);
   });
 
   it("limits anonymous callers per IP and keyed callers per key, separately", async () => {
