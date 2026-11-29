@@ -73,17 +73,36 @@ openssl pkey -in ~/.config/maproll/mcp-registry-key.pem -pubout -outform DER \
 
 ### Publishing the listing
 
-`npm publish` does it: the `postpublish` hook runs
-`scripts/publish-registry.sh`, which downloads a pinned, checksummed
-`mcp-publisher`, logs in with the key above and publishes `server.json`. So a
-release is:
+A release is a tag push. `.github/workflows/publish.yml` runs on `v*` tags:
+it checks the tag, `package.json` and `server.json` agree, runs typecheck,
+tests, build and `npm run check`, validates the registry login
+(`publish-registry.sh --dry-run`), then `npm publish`. npm's `postpublish`
+hook runs `scripts/publish-registry.sh`, which waits for npm to serve the
+version and publishes `server.json`.
 
 ```bash
-# bump "version" in package.json and both places in server.json, commit, tag
-npm publish
+# bump "version" in package.json and both places in server.json, commit
+git tag v0.2.y && git push --follow-tags
 ```
 
-To check the listing without publishing, run
+Setup it relies on (once):
+
+- **npm trusted publisher** for `@maproll/mcp`: npmjs.com → package
+  Settings → Trusted publishing → GitHub Actions, owner `maproll-io`,
+  repository `mcp`, workflow `publish.yml`. Provenance is attached
+  automatically (public repo).
+- **Repo secret `MCP_DNS_PRIVATE_KEY`**: the 64-hex ed25519 seed of the key
+  above. `io.maproll/...` is DNS-verified, so GitHub OIDC cannot sign for it.
+  Set it from the PEM without printing it:
+  ```bash
+  openssl pkey -in ~/.config/maproll/mcp-registry-key.pem -noout -text \
+    | sed -n '/priv:/,/pub:/p' | grep -v 'priv:\|pub:' | tr -d ' :\n' \
+    | gh secret set MCP_DNS_PRIVATE_KEY -R maproll-io/mcp
+  ```
+  Re-set it on key rotation.
+
+A local `npm publish` still works as a fallback (passkey 2FA; the hook reads
+the PEM). To check the listing without publishing, run
 `sh scripts/publish-registry.sh --dry-run` (logs in and validates).
 
 `mcp-publisher` is a Go binary from the registry's GitHub releases, not the

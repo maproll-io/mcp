@@ -1,0 +1,70 @@
+name: Publish
+
+# Publishes @maproll/mcp to npm and server.json to the MCP Registry when a
+# v<version> tag is pushed. Bump package.json and both versions in
+# server.json, commit, then: git tag v<version> && git push --follow-tags
+#
+# npm: trusted publishing, configured on npmjs.com for maproll-io/mcp with
+# workflow publish.yml and proven with this workflow's GitHub OIDC token; no
+# npm token is stored anywhere.
+#
+# MCP Registry: the listing is io.maproll/maproll, a DNS-verified namespace,
+# so GitHub OIDC cannot sign for it. The ed25519 seed (64 hex chars) is the
+# repo secret MCP_DNS_PRIVATE_KEY, which scripts/publish-registry.sh reads.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Check tag, package.json and server.json agree
+        run: |
+          pkg=$(node -p "require('./package.json').version")
+          srv=$(node -p "require('./server.json').version")
+          srvpkg=$(node -p "require('./server.json').packages.find((p) => p.identifier === require('./package.json').name).version")
+          echo "tag=$GITHUB_REF_NAME package.json=$pkg server.json=$srv server.json/package=$srvpkg"
+          test "$pkg" = "$srv" && test "$pkg" = "$srvpkg" || {
+            echo "::error::package.json and server.json disagree on the version"; exit 1; }
+          test "${GITHUB_REF_NAME#v}" = "$pkg" || {
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $pkg"; exit 1; }
+
+      # Trusted publishing needs npm >= 11.5.1; Node 22 ships 10.x.
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run check
+
+      # Before npm, so a key or server.json the registry would reject fails
+      # the release while nothing has been published yet.
+      - name: Validate the registry login and server.json
+        env:
+          MCP_DNS_PRIVATE_KEY: ${{ secrets.MCP_DNS_PRIVATE_KEY }}
+        run: sh scripts/publish-registry.sh --dry-run
+
+      # postpublish runs scripts/publish-registry.sh, which waits for npm to
+      # serve the version and then publishes the registry entry.
+      - name: Publish to npm and the MCP Registry
+        env:
+          MCP_DNS_PRIVATE_KEY: ${{ secrets.MCP_DNS_PRIVATE_KEY }}
+        run: npm publish --access public

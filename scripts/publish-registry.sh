@@ -42,7 +42,13 @@ fi
 key="${MCP_DNS_PRIVATE_KEY:-}"
 if [ -z "$key" ]; then
   [ -r "$PEM" ] || { echo "publish-registry: no MCP_DNS_PRIVATE_KEY and no key at $PEM." >&2; exit 1; }
-  key="$(openssl pkey -in "$PEM" -noout -text | grep -A3 'priv:' | tail -n +2 | tr -d ' :\n')"
+  # Only the hex lines between "priv:" and "pub:"; `grep -A3` used to swallow the
+  # "pub:" label when the seed wrapped onto two lines, giving invalid hex.
+  key="$(openssl pkey -in "$PEM" -noout -text | sed -n '/priv:/,/pub:/p' | grep -v 'priv:\|pub:' | tr -d ' :\n')"
+  case "$key" in
+    *[!0-9a-fA-F]*|"") echo "publish-registry: could not parse a hex seed from $PEM." >&2; exit 1 ;;
+  esac
+  [ "${#key}" -eq 64 ] || { echo "publish-registry: seed from $PEM is ${#key} hex chars, expected 64." >&2; exit 1; }
 fi
 
 # The registry checks that npm already serves this version, and npm accepts a
