@@ -80,7 +80,7 @@ export const GRAMMAR = {
     country: 'ISO 3166-2 inside a country scope — RO-B, RO-CJ for scope="RO".',
     note: "Unrecognised ids do not fail the render; they come back in `warnings` and stay unstyled.",
   },
-  markers: "lat,lon[:icon-or-sidc][:label][:labelPosition][:size], joined by ';'.",
+  markers: "lat,lon[:icon-or-sidc][:label][:labelPosition][:size][:color][:rotation], joined by ';'. color is #rrggbb (%23 in a URL), rotation is degrees.",
   routes:
     "from>to[:options], joined by ';'. Options are type-distinguished and order-free: #hex is a colour, a bare number is width, 'dashed'/'solid' is style, 'arrow' and 'sea' are flags.",
 } as const;

@@ -33,6 +33,17 @@ const Marker = z
       .optional()
       .describe('Caption placement. Use "bottom" for military symbols.'),
     size: z.number().int().min(1).max(200).optional(),
+    color: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/)
+      .optional()
+      .describe('Icon colour as "#rrggbb". Ignored for military symbols, which take their affiliation colour.'),
+    rotation: z
+      .number()
+      .min(-360)
+      .max(360)
+      .optional()
+      .describe("Degrees clockwise, e.g. a ship's heading. On a military symbol it draws the direction-of-movement arrow."),
   })
   .strict();
 

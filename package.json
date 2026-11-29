@@ -1,6 +1,6 @@
 {
   "name": "@maproll/mcp",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "MCP server for maproll: let an AI assistant make real maps, returned as embeddable SVG/PNG URLs.",
   "mcpName": "io.maproll/maproll",
   "type": "module",
@@ -50,7 +50,7 @@
     "url": "https://github.com/maproll-io/mcp/issues"
   },
   "dependencies": {
-    "@maproll/map-url": "^0.1.5",
+    "@maproll/map-url": "^0.2.0",
     "@modelcontextprotocol/server": "^2.0.0",
     "zod": "^4.2.0"
   },

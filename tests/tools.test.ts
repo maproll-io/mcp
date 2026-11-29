@@ -141,6 +141,13 @@ describe("add_layers", () => {
     expect(out.markers[1]).toMatchObject({ label: "Bucharest" });
   });
 
+  it("keeps a marker's colour and rotation, including ones already on the map", () => {
+    const withOne = buildUrl({ scope: "world" }, { markers: [{ lat: 10, lon: 20, icon: "ship", color: "#ff8800", rotation: 45 }] });
+    const out = applyLayers({ map: withOne, markers: [{ lat: 1, lon: 2, icon: "ship", rotation: -90 }] });
+    expect(out.markers[0]).toMatchObject({ color: "#ff8800", rotation: 45 });
+    expect(out.markers[1]).toMatchObject({ rotation: -90 });
+  });
+
   it("keeps the params of the map it was given", () => {
     const out = applyLayers({ map: base, markers: [{ lat: 1, lon: 2 }] });
     expect(out.params.scope).toBe("world");
