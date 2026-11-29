@@ -23,7 +23,16 @@ export interface RevocationEnv {
 /** How long an isolate trusts its copy. Revocation takes effect within this. */
 export const REVOCATION_TTL_MS = 60_000;
 
-let cached: { ids: Set<string>; at: number } | null = null;
+let cached: { ids: Set<string>; at: number; good: boolean } | null = null;
+
+/**
+ * Whether this isolate has ever read the list successfully. Until it has, the
+ * empty set it falls back to is a guess, not an answer: /keys/revoked must
+ * not publish it, or the render API would replace a good list with nothing.
+ */
+export function revocationsKnown(): boolean {
+  return cached?.good === true;
+}
 
 /**
  * The revoked ids, at most REVOCATION_TTL_MS old. Fails open: if Supabase
@@ -45,11 +54,15 @@ export async function revokedKeyIds(env: RevocationEnv, now: number = Date.now()
     );
     if (!res.ok) throw new Error(`api_keys ${res.status}`);
     const rows = (await res.json()) as Array<{ id: string }>;
-    cached = { ids: new Set(rows.map((r) => r.id)), at: now };
+    cached = { ids: new Set(rows.map((r) => r.id)), at: now, good: true };
   } catch {
     // Keep serving the previous list; retry on the next call after a short
     // pause rather than on every request.
-    cached = { ids: cached?.ids ?? new Set(), at: now - REVOCATION_TTL_MS + 10_000 };
+    cached = {
+      ids: cached?.ids ?? new Set(),
+      at: now - REVOCATION_TTL_MS + 10_000,
+      good: cached?.good ?? false,
+    };
   }
   return cached.ids;
 }

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { verifySupabaseJwt } from "../worker/jwt.js";
 import worker, { type Env } from "../worker/index.js";
 import { mintKey, verifyKey } from "../worker/keys.js";
+import { resetRevocationCache } from "../worker/revocations.js";
 
 /**
  * The Worker's auth paths, with a real ES256 keypair standing in for the
@@ -212,5 +213,41 @@ describe("/keys", () => {
     expect(res.status).toBe(409);
     expect(((await res.json()) as { message: string }).message).toMatch(/Revoke one/);
     expect(inserts).toEqual([]);
+  });
+});
+
+describe("/keys/revoked", () => {
+  const env = {
+    SUPABASE_URL: SUPABASE,
+    SUPABASE_SERVICE_ROLE_KEY: "service",
+  } as unknown as Env;
+  const ctx = { waitUntil: () => {} } as unknown as ExecutionContext;
+  const get = () => worker.fetch(new Request("https://mcp.maproll.io/keys/revoked"), env, ctx);
+
+  afterEach(() => resetRevocationCache());
+
+  it("publishes the revoked ids", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ id: "b" }, { id: "a" }])));
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ revoked: ["a", "b"] });
+  });
+
+  it("answers 503, not an empty list, when it has never read the table", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("down", { status: 500 })));
+    const res = await get();
+    expect(res.status).toBe(503);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("keeps serving its last good list through a later failure", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ id: "a" }])));
+    await get();
+    vi.setSystemTime(Date.now() + 120_000);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("down", { status: 500 })));
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ revoked: ["a"] });
   });
 });

@@ -20,7 +20,7 @@
 import { KEY_TTL_DAYS, keyRecord, mintKey } from "./keys";
 import { extractBearer, verifySupabaseJwt } from "./jwt";
 import { handleMcp, MCP_CORS, type McpEnv } from "./mcp";
-import { revokedKeyIds } from "./revocations";
+import { revocationsKnown, revokedKeyIds } from "./revocations";
 
 export interface Env extends McpEnv {
   SUPABASE_URL: string;
@@ -150,6 +150,17 @@ export default {
         return json({ error: "method_not_allowed", message: "GET only." }, 405);
       }
       const ids = [...(await revokedKeyIds(env))].sort();
+      // Never had a good read: say so rather than publish an empty list the
+      // API would take as "nothing is revoked". It keeps its last good copy.
+      if (!revocationsKnown()) {
+        return new Response(
+          JSON.stringify({ error: "unavailable", message: "The revocation list could not be read. Retry shortly." }),
+          {
+            status: 503,
+            headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...PUBLIC_CORS },
+          },
+        );
+      }
       return new Response(JSON.stringify({ revoked: ids }), {
         headers: {
           "content-type": "application/json; charset=utf-8",
