@@ -11,7 +11,8 @@ import {
 } from "@maproll/map-url";
 import { embedTag } from "../embed.js";
 import { fetchPreview } from "../render.js";
-import { signUrl, stripSignature } from "../sign.js";
+import type { ServerConfig } from "../config.js";
+import { keyExpiryWarning, signUrl, stripSignature } from "../sign.js";
 
 const Marker = z
   .object({
@@ -21,7 +22,7 @@ const Marker = z
       .string()
       .optional()
       .describe(
-        'One of the 30 built-in icons ("pin", "airport", "ship", "factory", "warning"…). Read maproll://catalog/icons; an invented name renders nothing.',
+        'One of the 30 built-in icons ("pin", "airport", "ship", "factory", "warning"…). Read maproll://catalog/icons or call describe_options with kind "icons"; an invented name renders nothing.',
       ),
     sidc: z
       .string()
@@ -109,7 +110,11 @@ export const AddLayersInput = z
 
 export const AddLayersOutput = z.object({
   svg_url: z.string(),
-  png_url: z.string(),
+  png_url: z
+    .string()
+    .describe(
+      "The same map as PNG, 900 px wide unless the map sets width. The SVG has no such default and renders at 1200.",
+    ),
   editor_url: z.string(),
   embed: z.string(),
   warnings: z.array(z.string()),
@@ -191,7 +196,7 @@ export function applyLayers(args: AddLayersArgs): {
   };
 }
 
-export async function runAddLayers(args: AddLayersArgs) {
+export async function runAddLayers(args: AddLayersArgs, config: ServerConfig = {}) {
   const { params, markers, routes } = applyLayers(args);
   const tag = { src: SRC_TAG };
   const opts = { markers, routes, base: API_BASE, extraQuery: tag };
@@ -199,15 +204,18 @@ export async function runAddLayers(args: AddLayersArgs) {
   // parseUrl dropped any k/t the incoming map carried (they are not map
   // params), so a signed URL passed back in is simply re-signed over the new
   // query — which is what keeps a multi-turn build wordmark-free throughout.
-  const svgUrl = signUrl(buildUrl(params, { ...opts, format: "svg" }));
-  const pngUrl = signUrl(
+  const svgUrl = await signUrl(buildUrl(params, { ...opts, format: "svg" }), config.apiKey);
+  const pngUrl = await signUrl(
     buildUrl({ ...params, width: params.width ?? PREVIEW_WIDTH }, { ...opts, format: "png" }),
+    config.apiKey,
   );
 
   const preview = await fetchPreview(pngUrl);
 
   const warnings: string[] = [];
   if (preview.data === null) warnings.push(preview.warning);
+  const expiry = keyExpiryWarning(config.apiKey);
+  if (expiry) warnings.push(expiry);
   if (preview.unknownIds.length > 0) {
     warnings.push(
       `The renderer did not recognise these ids: ${preview.unknownIds.join(", ")}.`,

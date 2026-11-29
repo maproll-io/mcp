@@ -1,5 +1,6 @@
 import * as z from "zod";
 
+import type { ServerConfig } from "../config.js";
 import { searchPlaces } from "../places.js";
 
 export const FindPlacesInput = z
@@ -34,10 +35,12 @@ export const FindPlacesOutput = z.object({
 
 export type FindPlacesArgs = z.infer<typeof FindPlacesInput>;
 
-export async function runFindPlaces(args: FindPlacesArgs) {
+export async function runFindPlaces(args: FindPlacesArgs, config: ServerConfig = {}) {
   const places = await searchPlaces(args.query, {
     kind: args.kind,
     limit: args.limit,
+    placesUrl: config.placesUrl,
+    fetch: config.placesFetch,
   });
 
   if (places.length === 0) {

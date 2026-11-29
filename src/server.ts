@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 
+import type { ServerConfig } from "./config.js";
 import { registerPrompts } from "./prompts.js";
 import { registerResources } from "./resources.js";
 import { VERSION } from "./version.js";
@@ -34,12 +35,15 @@ const READ_ONLY = {
   openWorldHint: true,
 } as const;
 
+export type { ServerConfig } from "./config.js";
+
 /**
- * Builds the server. Transport-agnostic on purpose: the stdio entry point and
- * the Cloudflare Worker both call this, so a tool is written once and shipped
- * three ways (stdio, streamable HTTP, .mcpb).
+ * Builds one server instance. Transport-agnostic on purpose: the stdio entry
+ * calls it once per connection with config from env vars, and the Worker once
+ * per HTTP request with the caller's bearer key, so a tool is written once and
+ * shipped both ways. Nothing in here may reach for process.env or node:*.
  */
-export function createServer(): McpServer {
+export function createServer(config: ServerConfig = {}): McpServer {
   const server = new McpServer({ name: "maproll", version: VERSION });
 
   server.registerTool(
@@ -59,7 +63,7 @@ Do not use it for interactive or zoomable maps, driving directions, or street-le
       outputSchema: CreateMapOutput,
       annotations: READ_ONLY,
     },
-    async (args: CreateMapArgs) => runCreateMap(args),
+    async (args: CreateMapArgs) => runCreateMap(args, config),
   );
 
   server.registerTool(
@@ -77,7 +81,7 @@ Use sea routes for shipping: they follow the lanes through Suez, Panama and Mala
       outputSchema: AddLayersOutput,
       annotations: READ_ONLY,
     },
-    async (args: AddLayersArgs) => runAddLayers(args),
+    async (args: AddLayersArgs) => runAddLayers(args, config),
   );
 
   server.registerTool(
@@ -93,7 +97,7 @@ Use it before placing any marker or lat,lon route endpoint. Coordinates recalled
       outputSchema: FindPlacesOutput,
       annotations: READ_ONLY,
     },
-    async (args: FindPlacesArgs) => runFindPlaces(args),
+    async (args: FindPlacesArgs) => runFindPlaces(args, config),
   );
 
   server.registerTool(

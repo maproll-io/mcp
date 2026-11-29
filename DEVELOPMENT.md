@@ -11,9 +11,11 @@ npm run inspect      # MCP Inspector against the local source
 
 ```
 src/
-  index.ts          stdio entry point
-  server.ts         transport-agnostic server construction
-  constants.ts      API bases, the src tag, the env vars
+  index.ts          stdio entry point; the only file that reads process.env
+  server.ts         createServer(config): transport-agnostic, one per connection/request
+  config.ts         ServerConfig (API key, places endpoint)
+  version.ts        generated from package.json by scripts/write-version.mjs
+  constants.ts      API bases, the src tag
   catalog.ts        the scope/theme/icon/projection/pattern catalogs
   examples.ts       worked examples, in create_map's argument shape
   grammar…          (published as resources, see resources.ts)
@@ -24,12 +26,15 @@ src/
   resources.ts      the seven maproll:// resources
   prompts.ts        the three prompts
   tools/            create-map, add-layers, find-places, describe-options
-worker/             mcp.maproll.io — the places edge and key minting
+worker/             mcp.maproll.io — /mcp (streamable HTTP), /places, /keys
 scripts/smoke.ts    end-to-end: real MCP, real API, writes a PNG
 ```
 
-`server.ts` never names a transport, so the same tools ship over stdio today
-and streamable HTTP on the Worker later.
+`server.ts` never names a transport, so the same tools ship over stdio and over
+streamable HTTP on the Worker (`worker/mcp.ts`). Nothing under `src/` may use
+`node:*`, `Buffer` or `process.env` — the Worker bundles it as-is. Config
+arrives through the factory: env vars on stdio, the bearer key per request on
+the Worker.
 
 The URL grammar lives in [`@maproll/map-url`](https://www.npmjs.com/package/@maproll/map-url),
 shared with the editor. **It is not edited here** — a grammar change goes to
@@ -73,8 +78,11 @@ behaviour and equally worth checking.
 
 ## Worker
 
-`worker/` is the `mcp.maproll.io` edge: `/places` fronts the Supabase location
-search, and `/keys` mints, lists and revokes API keys for the editor. It exists
+`worker/` is the `mcp.maproll.io` edge: `/mcp` serves the MCP server over
+streamable HTTP (stateless, anonymous or keyed with an `mr_live_` bearer,
+rate-limited on `tools/call`), `/places` fronts the Supabase location search,
+and `/keys` mints, lists and revokes API keys for the editor (CORS: the editor
+and localhost only; at most 10 active keys per user). It exists
 so no credential ships inside a package that runs on the user's machine, and so
 the backing store can change without every installed client needing an upgrade.
 
@@ -87,6 +95,8 @@ npx wrangler deploy --config worker/wrangler.toml
 
 `npm run check` runs on `prepublishOnly` and refuses to publish with a local
 path dependency or a stale `dist/`. Bump the version in **both**
-`package.json` and `server.json` — the MCP registry rejects a mismatch. Full
+`package.json` and `server.json` — the MCP registry rejects a mismatch — and
+run `node scripts/write-version.mjs` so `src/version.ts` follows (the build
+does it too, and `tests/version.test.ts` fails if the committed copy lags). Full
 notes, including the registry's DNS authentication, are in
 [PUBLISHING.md](PUBLISHING.md).

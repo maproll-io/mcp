@@ -1,30 +1,51 @@
 /**
  * mcp.maproll.io — the maproll MCP server's own edge.
  *
- * Today it serves one route, /places, which fronts the Supabase
- * `search_locations` RPC. Two reasons it exists rather than the MCP server
- * calling Supabase directly:
+ * Routes:
+ *   /mcp     the MCP server itself over streamable HTTP (worker/mcp.ts)
+ *   /places  fronts the Supabase `search_locations` RPC
+ *   /keys    mints, lists and revokes API keys for the editor
+ *
+ * Two reasons /places exists rather than the MCP server calling Supabase
+ * directly:
  *
  *   1. No credential ships to clients. A stdio server runs on the user's
  *      machine; anything it holds, they hold.
  *   2. The backing store stays swappable. Published npm packages are pinned
  *      by whoever installed them, so a change of location data must not
  *      require every user to upgrade.
- *
- * The streamable-HTTP MCP transport lands here later; the shape is deliberate.
  */
 
 import { KEY_TTL_DAYS, keyRecord, mintKey } from "./keys";
 import { extractBearer, verifySupabaseJwt } from "./jwt";
+import { handleMcp, MCP_CORS, type McpEnv } from "./mcp";
 
-export interface Env {
+export interface Env extends McpEnv {
   SUPABASE_URL: string;
   SUPABASE_ANON_KEY: string;
   /** Signs API keys. The render API verifies with the same secret. */
   MAPROLL_KEY_SECRET: string;
   /** Writes to api_keys on the caller's behalf; RLS forbids client inserts. */
   SUPABASE_SERVICE_ROLE_KEY: string;
+  /** Per user, for POST /keys. */
+  KEYS_MINT_LIMITER: RateLimit;
 }
+
+/**
+ * Origins allowed to call /keys from a browser. /keys acts on a signed-in
+ * user's account, so it answers the editor and local dev, not every site.
+ */
+const KEYS_ORIGINS = new Set(["https://app.maproll.io"]);
+const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+
+function keysOrigin(request: Request): string | null {
+  const origin = request.headers.get("origin");
+  if (!origin) return null;
+  return KEYS_ORIGINS.has(origin) || LOCAL_ORIGIN.test(origin) ? origin : null;
+}
+
+/** Active keys one user may hold at once. Revoked and expired keys do not count. */
+const MAX_ACTIVE_KEYS = 10;
 
 type LocationKind = "country" | "region" | "city" | "airport";
 
@@ -42,21 +63,47 @@ interface RpcRow {
   lng: number | string | null;
 }
 
-const json = (body: unknown, status = 200): Response =>
+/** CORS for the public routes. /keys builds its own, see keysCors. */
+const PUBLIC_CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "content-type",
+  "access-control-allow-methods": "GET, OPTIONS",
+};
+
+/**
+ * The editor calls /keys from the browser with an Authorization header and a
+ * JSON body, which is a preflighted request. Without these the panel fails
+ * with a bare "Failed to fetch" and no useful detail. An origin that is not
+ * allowed gets no allow-origin header, so the browser refuses the response.
+ */
+function keysCors(request: Request): Record<string, string> {
+  const origin = keysOrigin(request);
+  return {
+    ...(origin ? { "access-control-allow-origin": origin } : {}),
+    "access-control-allow-headers": "authorization, content-type",
+    "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+    vary: "origin",
+  };
+}
+
+const jsonResponse = (
+  body: unknown,
+  status = 200,
+  cors: Record<string, string> = PUBLIC_CORS,
+): Response =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      // Place lookups are stable; let the edge absorb the repeats.
-      "cache-control": status === 200 ? "public, max-age=86400" : "no-store",
-      "access-control-allow-origin": "*",
-      // The editor calls /keys from the browser with an Authorization header
-      // and a JSON body, which is a preflighted request. Without these the
-      // panel fails with a bare "Failed to fetch" and no useful detail.
-      "access-control-allow-headers": "authorization, content-type",
-      "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+      // Place lookups are stable; let the edge absorb the repeats. /keys
+      // answers are per-user and must never be cached.
+      "cache-control":
+        status === 200 && cors === PUBLIC_CORS ? "public, max-age=86400" : "no-store",
+      ...cors,
     },
   });
+
+const json = (body: unknown, status = 200): Response => jsonResponse(body, status);
 
 /** Postgres numeric arrives as a string over PostgREST to keep precision. */
 function toNumber(v: number | string | null): number | null {
@@ -66,25 +113,33 @@ function toNumber(v: number | string | null): number | null {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     // Answer the preflight before any routing or auth: a browser sends it
     // without credentials, so requiring a token here would block every
     // cross-origin call the editor makes.
     if (request.method === "OPTIONS") {
+      const cors =
+        url.pathname === "/keys"
+          ? keysCors(request)
+          : url.pathname === "/mcp"
+            ? MCP_CORS
+            : PUBLIC_CORS;
       return new Response(null, {
         status: 204,
-        headers: {
-          "access-control-allow-origin": "*",
-          "access-control-allow-headers": "authorization, content-type",
-          "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-          "access-control-max-age": "86400",
-        },
+        headers: { ...cors, "access-control-max-age": "86400" },
       });
     }
 
     if (url.pathname === "/healthz") return json({ ok: true });
+
+    if (url.pathname === "/mcp") {
+      // find_places reaches /places in-process rather than over the network.
+      const placesFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+        handlePlaces(new Request(input, init), env)) as typeof fetch;
+      return handleMcp(request, env, ctx, placesFetch);
+    }
 
     if (url.pathname === "/keys") return handleKeys(request, env, url);
 
@@ -92,79 +147,85 @@ export default {
       return json({ error: "not_found", message: `No route for ${url.pathname}.` }, 404);
     }
 
-    const query = (url.searchParams.get("q") ?? "").trim();
-    if (query.length < 2) {
+    return handlePlaces(request, env);
+  },
+};
+
+async function handlePlaces(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+
+  const query = (url.searchParams.get("q") ?? "").trim();
+  if (query.length < 2) {
+    return json(
+      { error: "invalid_query", message: "Pass ?q= with at least 2 characters." },
+      400,
+    );
+  }
+
+  const kind = url.searchParams.get("kind");
+  if (kind && !KINDS.includes(kind as LocationKind)) {
+    return json(
+      {
+        error: "invalid_kind",
+        message: `Unknown kind "${kind}". Use one of: ${KINDS.join(", ")}.`,
+      },
+      400,
+    );
+  }
+
+  const limitRaw = Number(url.searchParams.get("limit") ?? "10");
+  const limit = Number.isFinite(limitRaw)
+    ? Math.min(Math.max(Math.trunc(limitRaw), 1), 25)
+    : 10;
+
+  // `types` is omitted rather than sent as null: an explicit JSON null
+  // disables every type branch in the RPC, since function defaults do not
+  // apply to arguments that were actually supplied.
+  const args: Record<string, unknown> = { q: query, lang: "en", result_limit: limit };
+  if (kind) args.types = [kind];
+
+  let rows: RpcRow[];
+  try {
+    const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/search_locations`, {
+      method: "POST",
+      headers: {
+        apikey: env.SUPABASE_ANON_KEY,
+        authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(args),
+    });
+    if (!res.ok) {
       return json(
-        { error: "invalid_query", message: "Pass ?q= with at least 2 characters." },
-        400,
-      );
-    }
-
-    const kind = url.searchParams.get("kind");
-    if (kind && !KINDS.includes(kind as LocationKind)) {
-      return json(
-        {
-          error: "invalid_kind",
-          message: `Unknown kind "${kind}". Use one of: ${KINDS.join(", ")}.`,
-        },
-        400,
-      );
-    }
-
-    const limitRaw = Number(url.searchParams.get("limit") ?? "10");
-    const limit = Number.isFinite(limitRaw)
-      ? Math.min(Math.max(Math.trunc(limitRaw), 1), 25)
-      : 10;
-
-    // `types` is omitted rather than sent as null: an explicit JSON null
-    // disables every type branch in the RPC, since function defaults do not
-    // apply to arguments that were actually supplied.
-    const args: Record<string, unknown> = { q: query, lang: "en", result_limit: limit };
-    if (kind) args.types = [kind];
-
-    let rows: RpcRow[];
-    try {
-      const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/search_locations`, {
-        method: "POST",
-        headers: {
-          apikey: env.SUPABASE_ANON_KEY,
-          authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(args),
-      });
-      if (!res.ok) {
-        return json(
-          { error: "upstream_error", message: `Location search failed (${res.status}).` },
-          502,
-        );
-      }
-      rows = (await res.json()) as RpcRow[];
-    } catch {
-      return json(
-        { error: "upstream_unreachable", message: "Location search is unavailable." },
+        { error: "upstream_error", message: `Location search failed (${res.status}).` },
         502,
       );
     }
+    rows = (await res.json()) as RpcRow[];
+  } catch {
+    return json(
+      { error: "upstream_unreachable", message: "Location search is unavailable." },
+      502,
+    );
+  }
 
-    return json({
-      query,
-      places: (rows ?? []).map((r) => ({
-        name: r.name,
-        kind: r.type,
-        // Countries: ISO 3166-1 alpha-2. Regions: ISO 3166-2. Airports: IATA.
-        // This is the id `create_map` and `add_layers` want.
-        id: r.code,
-        lat: toNumber(r.lat),
-        lon: toNumber(r.lng),
-        country: r.country_name,
-        countryId: r.country_iso,
-        region: r.region_name,
-        regionId: r.region_iso,
-      })),
-    });
-  },
-};
+  return json({
+    query,
+    places: (rows ?? []).map((r) => ({
+      name: r.name,
+      kind: r.type,
+      // Countries: ISO 3166-1 alpha-2. Regions: ISO 3166-2. Airports: IATA.
+      // This is the id `create_map` and `add_layers` want.
+      id: r.code,
+      lat: toNumber(r.lat),
+      lon: toNumber(r.lng),
+      country: r.country_name,
+      countryId: r.country_iso,
+      region: r.region_name,
+      regionId: r.region_iso,
+    })),
+  });
+}
 
 
 // --- API keys -------------------------------------------------------------
@@ -176,6 +237,9 @@ export default {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function handleKeys(request: Request, env: Env, url: URL): Promise<Response> {
+  const cors = keysCors(request);
+  const json = (body: unknown, status = 200) => jsonResponse(body, status, cors);
+
   const token = extractBearer(request);
   if (!token) return json({ error: "unauthorized", message: "Sign in first." }, 401);
 
@@ -229,6 +293,29 @@ async function handleKeys(request: Request, env: Env, url: URL): Promise<Respons
       return json(
         { error: "invalid_name", message: "Give the key a name, 1-60 characters." },
         400,
+      );
+    }
+
+    // Minting is cheap to call and leaves a row behind, so it is throttled per
+    // user and capped. Revoking a key frees a slot; expired keys free theirs.
+    const { success } = await env.KEYS_MINT_LIMITER.limit({ key: user.sub });
+    if (!success) {
+      return json(
+        { error: "rate_limited", message: "Too many keys minted just now. Wait a minute and try again." },
+        429,
+      );
+    }
+    const active = await db(
+      `api_keys?owner_id=eq.${user.sub}&revoked_at=is.null&expires_at=gt.${new Date().toISOString()}&select=id`,
+    );
+    if (!active.ok) return json({ error: "upstream_error", message: "Could not check your keys." }, 502);
+    if (((await active.json()) as unknown[]).length >= MAX_ACTIVE_KEYS) {
+      return json(
+        {
+          error: "key_limit",
+          message: `You already have ${MAX_ACTIVE_KEYS} active keys, the most one account can hold. Revoke one you no longer use, then mint again.`,
+        },
+        409,
       );
     }
 

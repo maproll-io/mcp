@@ -11,7 +11,8 @@ import {
 } from "@maproll/map-url";
 import { embedTag } from "../embed.js";
 import { fetchPreview } from "../render.js";
-import { signUrl, stripSignature } from "../sign.js";
+import type { ServerConfig } from "../config.js";
+import { keyExpiryWarning, signUrl, stripSignature } from "../sign.js";
 
 /**
  * One region's entry. Deliberately structured rather than the packed
@@ -50,7 +51,7 @@ export const CreateMapInput = z
     scope: z
       .string()
       .describe(
-        'Geography to draw. "world", a group ("EU", "NATO", "G20", "ASEAN", "AFRICA"), or a country code for its subnational regions ("RO"). Read maproll://catalog/scopes for the full list.',
+        'Geography to draw. "world", a group ("EU", "NATO", "G20", "ASEAN", "AFRICA"), or a country code for its subnational regions ("RO"). Read maproll://catalog/scopes, or call describe_options with kind "scopes", for the full list.',
       ),
     values: z
       .array(RegionValue)
@@ -180,7 +181,11 @@ export const CreateMapInput = z
 
 export const CreateMapOutput = z.object({
   svg_url: z.string().describe("Embeddable SVG. This is also the handle other tools take."),
-  png_url: z.string().describe("Same map as PNG."),
+  png_url: z
+    .string()
+    .describe(
+      "The same map as PNG, 900 px wide unless you set width. The SVG has no such default and renders at 1200, so pass width when the two must match exactly.",
+    ),
   editor_url: z.string().describe("Open in the maproll editor."),
   embed: z.string().describe("Ready-to-paste <img> tag."),
   warnings: z.array(z.string()).describe("Non-fatal problems, e.g. region ids the renderer did not recognise."),
@@ -320,10 +325,10 @@ export function unknownScopeHint(scope: string): string | undefined {
   if (SCOPE_CODES.includes(upper)) {
     return `Scope "${scope}" should be "${upper}" — scope codes are case-sensitive.`;
   }
-  return `Unknown scope "${scope}". Read maproll://catalog/scopes, or use "world".`;
+  return `Unknown scope "${scope}". Read maproll://catalog/scopes or call describe_options with kind "scopes", or use "world".`;
 }
 
-export async function runCreateMap(args: CreateMapArgs) {
+export async function runCreateMap(args: CreateMapArgs, config: ServerConfig = {}) {
   const scopeProblem = unknownScopeHint(args.scope);
   if (scopeProblem) throw new Error(scopeProblem);
 
@@ -332,18 +337,24 @@ export async function runCreateMap(args: CreateMapArgs) {
 
   // Signed after building, never before: the token covers the query as it
   // stands, so anything that rewrites the URL afterwards breaks it.
-  const svgUrl = signUrl(buildUrl(params, { format: "svg", extraQuery: tag, base: API_BASE }));
-  const pngUrl = signUrl(
+  const svgUrl = await signUrl(
+    buildUrl(params, { format: "svg", extraQuery: tag, base: API_BASE }),
+    config.apiKey,
+  );
+  const pngUrl = await signUrl(
     buildUrl(
       { ...params, width: params.width ?? PREVIEW_WIDTH },
       { format: "png", extraQuery: tag, base: API_BASE },
     ),
+    config.apiKey,
   );
 
   const preview = await fetchPreview(pngUrl);
 
   const warnings: string[] = [];
   if (preview.data === null) warnings.push(preview.warning);
+  const expiry = keyExpiryWarning(config.apiKey);
+  if (expiry) warnings.push(expiry);
   if (preview.unknownIds.length > 0) {
     warnings.push(
       `The renderer did not recognise these ids and left them unstyled: ${preview.unknownIds.join(", ")}. Check they match the scope (ISO 3166-1 alpha-2 for world, ISO 3166-2 for a country scope).`,

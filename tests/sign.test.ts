@@ -2,7 +2,13 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildUrl, parseUrl } from "@maproll/map-url";
 
-import { canonicalizeQuery, signUrl, stripSignature } from "../src/sign.js";
+import {
+  canonicalizeQuery,
+  keyExpiresAt,
+  keyExpiryWarning,
+  signUrl,
+  stripSignature,
+} from "../src/sign.js";
 
 const SECRET = "sign-test-secret";
 
@@ -44,18 +50,18 @@ function verifyAsApiWould(url: string, secret = SECRET): boolean {
 describe("signUrl", () => {
   const url = "https://api.maproll.io/map.svg?scope=world&data=US%3A200%2CCN%3A150&src=mcp";
 
-  it("produces a token the API's verifier accepts", () => {
-    expect(verifyAsApiWould(signUrl(url, mint()))).toBe(true);
+  it("produces a token the API's verifier accepts", async () => {
+    expect(verifyAsApiWould(await signUrl(url, mint()))).toBe(true);
   });
 
-  it("leaves the existing query byte-for-byte intact", () => {
+  it("leaves the existing query byte-for-byte intact", async () => {
     // The signature covers these bytes. Re-serialising through URLSearchParams
     // would re-encode them and invalidate every token ever minted.
-    const signed = signUrl(url, mint());
+    const signed = await signUrl(url, mint());
     expect(signed.startsWith(`${url}&k=`)).toBe(true);
   });
 
-  it("survives the encodings a real map URL carries", () => {
+  it("survives the encodings a real map URL carries", async () => {
     const real = buildUrl(
       {
         scope: "world",
@@ -66,76 +72,102 @@ describe("signUrl", () => {
       } as never,
       { base: "https://api.maproll.io", extraQuery: { src: "mcp" } },
     );
-    expect(verifyAsApiWould(signUrl(real, mint()))).toBe(true);
+    expect(verifyAsApiWould(await signUrl(real, mint()))).toBe(true);
   });
 
-  it("binds the token to this map and no other", () => {
-    const signed = signUrl(url, mint());
+  it("binds the token to this map and no other", async () => {
+    const signed = await signUrl(url, mint());
     expect(verifyAsApiWould(signed.replace("data=US%3A200", "data=US%3A999"))).toBe(false);
   });
 
-  it("is a no-op without a key", () => {
-    expect(signUrl(url, undefined)).toBe(url);
+  it("is a no-op without a key", async () => {
+    expect(await signUrl(url, undefined)).toBe(url);
   });
 
-  it("is a no-op for a key that is not a maproll key", () => {
+  it("is a no-op for a key that is not a maproll key", async () => {
     // A misconfigured env var must cost the wordmark, not the map.
     for (const bad of ["", "sk-whatever", "mr_live_", "mr_live_abc", "mr_live_.sig"]) {
-      expect(signUrl(url, bad)).toBe(url);
+      expect(await signUrl(url, bad)).toBe(url);
     }
   });
 
-  it("signs a URL that has no query at all, verifiably", () => {
+  it("signs a URL that has no query at all, verifiably", async () => {
     // Both sides canonicalise this to "": the signer before k/t exist, the
     // verifier after. Asserting the round trip, not just the shape, is what
     // catches the two disagreeing.
     const bare = "https://api.maproll.io/map.svg";
-    const signed = signUrl(bare, mint());
+    const signed = await signUrl(bare, mint());
     expect(signed).toMatch(/^https:\/\/api\.maproll\.io\/map\.svg\?k=/);
     expect(verifyAsApiWould(signed)).toBe(true);
   });
 });
 
 describe("canonicalizeQuery", () => {
-  it("sorts pairs and drops the token's own two", () => {
+  it("sorts pairs and drops the token's own two", async () => {
     expect(canonicalizeQuery("https://x/map.svg?theme=dark&scope=world&k=a&t=b")).toBe(
       "scope=world&theme=dark",
     );
   });
 
-  it("does not decode", () => {
+  it("does not decode", async () => {
     expect(canonicalizeQuery("?title=a%20b")).toBe("title=a%20b");
   });
 });
 
 describe("stripSignature", () => {
-  it("removes only k and t", () => {
+  it("removes only k and t", async () => {
     expect(stripSignature("https://x/map.svg?scope=world&k=a&t=b&theme=dark")).toBe(
       "https://x/map.svg?scope=world&theme=dark",
     );
   });
 
-  it("drops the whole query when nothing else is left", () => {
+  it("drops the whole query when nothing else is left", async () => {
     expect(stripSignature("https://x/map.svg?k=a&t=b")).toBe("https://x/map.svg");
   });
 
-  it("leaves an unsigned URL alone", () => {
+  it("leaves an unsigned URL alone", async () => {
     const url = "https://x/map.svg?scope=world";
     expect(stripSignature(url)).toBe(url);
   });
 });
 
 describe("round-tripping a signed URL through add_layers", () => {
-  it("drops the old token on parse, so the next call re-signs cleanly", () => {
+  it("drops the old token on parse, so the next call re-signs cleanly", async () => {
     // parseUrl keeps only map params. If it ever carried k/t through, buildUrl
     // would re-emit a token signed over the *previous* query — valid-looking
     // and wrong.
-    const signed = signUrl(
+    const signed = await signUrl(
       "https://api.maproll.io/map.svg?scope=world&data=US%3A1&src=mcp",
       mint(),
     );
     const parsed = parseUrl(signed);
     expect(parsed.params).not.toHaveProperty("k");
     expect(parsed.params).not.toHaveProperty("t");
+  });
+});
+
+describe("keyExpiryWarning", () => {
+  const DAY = 86_400_000;
+  const now = 1_800_000_000_000;
+  const keyExpiring = (inDays: number) => mint({ k: "kid", e: Math.floor((now + inDays * DAY) / 1000) });
+
+  it("reads the expiry out of the key's public payload", () => {
+    expect(keyExpiresAt(keyExpiring(30))).toBe(Math.floor((now + 30 * DAY) / 1000) * 1000);
+    expect(keyExpiresAt(undefined)).toBeNull();
+    expect(keyExpiresAt("mr_live_notbase64json.sig")).toBeNull();
+  });
+
+  it("stays quiet with no key or more than 14 days left", () => {
+    expect(keyExpiryWarning(undefined, now)).toBeNull();
+    expect(keyExpiryWarning(keyExpiring(15), now)).toBeNull();
+  });
+
+  it("warns inside 14 days and says what happens next", () => {
+    expect(keyExpiryWarning(keyExpiring(3), now)).toMatch(/expires in 3 days.*wordmark/);
+    expect(keyExpiryWarning(keyExpiring(0.5), now)).toMatch(/expires in 1 day\./);
+  });
+
+  it("says so once it has expired", () => {
+    expect(keyExpiryWarning(keyExpiring(-1), now)).toMatch(/has expired/);
   });
 });

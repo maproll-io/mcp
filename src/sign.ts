@@ -1,7 +1,3 @@
-import { createHmac } from "node:crypto";
-
-import { API_KEY } from "./constants.js";
-
 /**
  * Embed-safe entitlement for a map URL.
  *
@@ -32,8 +28,28 @@ const PREFIX = "mr_live_";
 export const URL_KEY_PARAM = "k";
 export const URL_TOKEN_PARAM = "t";
 
-function b64url(buf: Buffer): string {
-  return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+function b64url(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64urlDecode(s: string): string {
+  const padded = s.replace(/-/g, "+").replace(/_/g, "/");
+  return atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
+}
+
+/** WebCrypto, not node:crypto, so the same code runs in the Worker. */
+async function hmac(secret: string, message: string): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(message)));
 }
 
 function paramName(pair: string): string {
@@ -76,7 +92,7 @@ export function canonicalizeQuery(url: string): string {
  * (`data=US:1` becomes `data=US%3A1`). The signature covers the bytes as they
  * stand, so re-encoding after signing would invalidate every token.
  */
-export function signUrl(url: string, key: string | undefined = API_KEY): string {
+export async function signUrl(url: string, key: string | undefined): Promise<string> {
   if (!key || !key.startsWith(PREFIX)) return url;
 
   const rest = key.slice(PREFIX.length);
@@ -87,13 +103,49 @@ export function signUrl(url: string, key: string | undefined = API_KEY): string 
 
   const payload = rest.slice(0, dot);
   const signature = rest.slice(dot + 1);
-  const token = b64url(
-    createHmac("sha256", signature).update(canonicalizeQuery(url)).digest(),
-  );
+  const token = b64url(await hmac(signature, canonicalizeQuery(url)));
 
   // Both halves are base64url, so nothing here needs escaping.
   const sep = url.includes("?") ? "&" : "?";
   return `${url}${sep}${URL_KEY_PARAM}=${payload}&${URL_TOKEN_PARAM}=${token}`;
+}
+
+/**
+ * When the key stops entitling renders, in ms since epoch, or null when there
+ * is no key or its payload cannot be read. Not a verification — the payload
+ * is public, and the render API is what decides.
+ */
+export function keyExpiresAt(key: string | undefined): number | null {
+  if (!key || !key.startsWith(PREFIX)) return null;
+  const rest = key.slice(PREFIX.length);
+  const dot = rest.indexOf(".");
+  if (dot <= 0) return null;
+  try {
+    const claims = JSON.parse(b64urlDecode(rest.slice(0, dot))) as { e?: unknown };
+    return typeof claims.e === "number" ? claims.e * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Days before expiry at which tool output starts warning. */
+export const EXPIRY_WARNING_DAYS = 14;
+
+/**
+ * A warning for tool output when the key is close to expiry. On expiry every
+ * new map quietly carries the wordmark again, so the caller should hear about
+ * it before then rather than notice it in a published embed.
+ */
+export function keyExpiryWarning(key: string | undefined, now: number = Date.now()): string | null {
+  const expiresAt = keyExpiresAt(key);
+  if (expiresAt === null) return null;
+  const days = (expiresAt - now) / 86_400_000;
+  if (days > EXPIRY_WARNING_DAYS) return null;
+  if (days <= 0) {
+    return "Your maproll API key has expired, so these maps carry the maproll wordmark. Mint a new key at https://app.maproll.io (account menu → API keys).";
+  }
+  const whole = Math.ceil(days);
+  return `Your maproll API key expires in ${whole} day${whole === 1 ? "" : "s"}. After that, new maps carry the maproll wordmark. Mint a new key at https://app.maproll.io (account menu → API keys).`;
 }
 
 /**

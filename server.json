@@ -18,5 +18,27 @@
         "type": "stdio"
       }
     }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.maproll.io/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Optional. A maproll API key from app.maproll.io (account menu → API keys) makes the returned maps wordmark-free. Leave it out to use maproll anonymously.",
+          "isRequired": false,
+          "isSecret": true,
+          "value": "Bearer {api_key}",
+          "variables": {
+            "api_key": {
+              "description": "maproll API key (mr_live_…)",
+              "isRequired": true,
+              "isSecret": true
+            }
+          }
+        }
+      ]
+    }
   ]
 }

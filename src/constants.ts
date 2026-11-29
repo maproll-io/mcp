@@ -3,10 +3,10 @@ export const EDITOR_BASE = "https://app.maproll.io";
 
 /**
  * Place lookups go through the maproll edge, never straight to the location
- * store — see src/places.ts. Overridable so the Worker can be run locally.
+ * store — see src/places.ts. The stdio entry lets MAPROLL_PLACES_URL override
+ * it so the Worker can be run locally.
  */
-export const PLACES_URL =
-  process.env.MAPROLL_PLACES_URL ?? "https://mcp.maproll.io/places";
+export const DEFAULT_PLACES_URL = "https://mcp.maproll.io/places";
 
 /**
  * Tags every render this server produces. Two jobs: it lets the API edge
@@ -16,16 +16,9 @@ export const PLACES_URL =
  */
 export const SRC_TAG = "mcp";
 
-/**
- * Optional. A maproll API key, minted in the editor at app.maproll.io. With
- * one, returned URLs are signed (see src/sign.ts) and the wordmark becomes the
- * caller's to set; without one, every map carries it. Anonymous is a supported
- * mode — the server never demands this.
- */
-export const API_KEY = process.env.MAPROLL_API_KEY;
-
-/** Width of the PNG returned as an image block. Big enough to read, small
- *  enough not to blow up a chat transcript. */
+/** Width of the PNG returned as an image block, and of png_url when the
+ *  caller set no width. Big enough to read, small enough not to blow up a chat
+ *  transcript. The SVG has no such default: the renderer draws it at 1200. */
 export const PREVIEW_WIDTH = 900;
 
 /** Renders are cached hard upstream, but a cold render still has to project

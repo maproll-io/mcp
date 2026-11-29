@@ -29,6 +29,28 @@ Any other client takes the same command as config — Claude Desktop, Cursor
 Needs Node 20 or newer. No API key, no signup, no account — the server runs
 from npm on demand and talks to the public render API.
 
+### Hosted (no install)
+
+The same server runs at `https://mcp.maproll.io/mcp` over streamable HTTP.
+Nothing to install, and it works where a local process cannot, such as a
+claude.ai custom connector (Settings → Connectors → Add custom connector,
+paste the URL, leave the OAuth fields empty).
+
+```bash
+claude mcp add --transport http maproll https://mcp.maproll.io/mcp
+```
+
+With a key (see [Branding and keys](#branding-and-keys)):
+
+```bash
+claude mcp add --transport http maproll https://mcp.maproll.io/mcp \
+  --header "Authorization: Bearer mr_live_…"
+```
+
+The hosted server is rate-limited per caller: anonymous calls share a limit
+per IP address, and a key gets a limit of its own. Over the limit, a tool call
+answers `429` with `Retry-After`.
+
 ## Try it
 
 Ask your assistant, in these words or your own:
@@ -87,7 +109,7 @@ Every tool that makes a map returns the rendered PNG to look at, plus:
 | Field | What it is |
 | --- | --- |
 | `svg_url` | The map. Embeddable, permanent, and the handle the other tools take. |
-| `png_url` | The same map as PNG. |
+| `png_url` | The same map as PNG, 900 px wide unless you set `width` (the SVG renders at 1200). |
 | `editor_url` | Opens it in the maproll editor, loaded and editable. |
 | `embed` | A ready `<img>` tag. |
 | `warnings` | Non-fatal problems — region ids the renderer did not recognise, for instance. |
@@ -133,7 +155,11 @@ With a key, returned URLs carry a signature bound to that one map, so an
 embedded map renders clean wherever it is published — without the key itself
 ever appearing in a link someone can copy. Two things worth knowing: keys
 expire after 90 days, and when one expires, embeds published under it start
-carrying the wordmark again. Regenerate the maps if that matters.
+carrying the wordmark again. Regenerate the maps if that matters. From 14 days
+before expiry, every map the server makes says so in its `warnings`.
+
+On the hosted server, send the key as `Authorization: Bearer mr_live_…`
+instead. A key that does not verify gets a `401`, not a silently anonymous map.
 
 OpenStreetMap attribution stays on either way. That is a licence obligation,
 not branding.

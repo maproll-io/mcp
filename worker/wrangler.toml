@@ -18,3 +18,27 @@ routes = [{ pattern = "mcp.maproll.io", custom_domain = true }]
 
 [observability]
 enabled = true
+
+# Rate limits (Workers rate-limit binding; period must be 10 or 60 seconds).
+# Counted per colo, so they are approximate by design: they stop runaway
+# loops and scrapers, not a determined distributed caller.
+#
+# /mcp counts tools/call only. Anonymous calls are bucketed per client IP,
+# which is a shared bucket for every claude.ai user (custom connectors call
+# from Anthropic's egress), hence the headroom. Keyed calls get a bucket per
+# key id.
+[[ratelimits]]
+name = "MCP_ANON_LIMITER"
+namespace_id = "47001"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "MCP_KEY_LIMITER"
+namespace_id = "47002"
+simple = { limit = 120, period = 60 }
+
+# POST /keys, per user.
+[[ratelimits]]
+name = "KEYS_MINT_LIMITER"
+namespace_id = "47003"
+simple = { limit = 5, period = 60 }
